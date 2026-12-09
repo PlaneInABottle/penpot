@@ -42,7 +42,9 @@ Bootstrap a fresh tab via `tokens_sync.py --check`, the project runner or `ensur
 | `find(name, parent?)` / `all(name)` | shape by name on the current page |
 | `ensureSet(name, active?)` / `readSet(name)` | get or create a token set / read it |
 | `syncTokens(set, specs)` | reconcile a whole token set by name |
-| `paint(shape, set, token)` | write the literal fill and bind it |
+| `paint(shape, set, token)` | write the literal fill only; binding is `apply()`'s job |
+| `page()` | the current page (`penpot.currentPage`) |
+| `storage.FIT` | separate `assets/fit-slot.js`; `ensure_helpers` does not load it — the build injects it |
 | `apply(shape, set, token, props, fallback?)` | same, for any property list |
 | `tokens(set)` / `invalidateTokens()` | resolve a set once per generation / force a re-read after a UI token edit |
 | `upsertBoard(name, opts)` / `link(shape, trigger, action)` | idempotent board / interaction |
@@ -53,14 +55,13 @@ Bootstrap a fresh tab via `tokens_sync.py --check`, the project runner or `ensur
 
 `shape.applyToken(token, ["fill"])` records the binding in `shape.tokens` and does **not** change
 `shape.fills`; it keeps rendering white or black. Assigning `shape.fills` clears the binding, so
-**literal first, then bind** (`H.apply`/`H.paint`) — a shape can be "100% token covered" and
+**literal first, then bind** (`H.apply`) — a shape can be "100% token covered" and
 visually wrong. Re-binding in bulk is not free: chunk to ~50 shapes and verify in the next call.
 
 ## Text
 
 Set `fontId` + `fontFamily` + `fontVariantId` (`"regular"`, `"500"`, `"600"`); `fontWeight` alone
-asks for a variant that does not exist and leaves a 1×1 box with `textBounds: null` (500 works
-through the variant id). Hosted 2.19 rejects `fontVariantId "400"`: the 400 face is `"regular"`.
+asks for a variant that does not exist and leaves a 1×1 box with `textBounds: null` (500 works through the variant id). Hosted 2.19 rejects `fontVariantId "400"`: the 400 face is `"regular"`.
 `letterSpacing` is px, not em (0.14em at 11px = `1.54`). Text in a flex parent never auto-sizes:
 set `layoutChild.horizontalSizing = "auto"` and resize to `textBounds` in a later call.
 `growType` controls wrapping (`auto-height` copy, `auto-width` labels).
@@ -101,5 +102,4 @@ matching width x height proves the size, never the identity, of a render.
 
 ## Failures
 
-[references/mcp-failures.md](references/mcp-failures.md) is the table of 45 observed failure
-modes, grouped by phase, with the exact error strings and fixes. Open it on the first failed call.
+[references/mcp-failures.md](references/mcp-failures.md) is the table of 45 observed failure modes, grouped by phase, with the exact error strings and fixes. Open it on the first failed call.

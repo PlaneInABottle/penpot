@@ -127,6 +127,72 @@ class DocsCheck(unittest.TestCase):
             self.assertIn("link: README.md: unresolved link: missing-runtime.md", out)
             self.assertIn("repeat: design/_template/brief.md", out)
 
+
+    def _project(self, base: pathlib.Path) -> pathlib.Path:
+        project = base / "proj"
+        (project / "build").mkdir(parents=True)
+        (project / "build" / "build.py").write_text(
+            'SCREENS = {"screen-01": ("Web", "01-home")}\n')
+        (project / "build" / "screen-01.js").write_text("// screen\n")
+        (project / "README.md").write_text("# proj\n\nBoard 01-home only.\n")
+        (project / "shots").mkdir()
+        (project / "shots" / "01-home.png").write_bytes(b"png")
+        return project
+
+    def test_screens_good_project_passes_opt_in(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base = pathlib.Path(tmp)
+            root = build_root(base)
+            project = self._project(base)
+            code, out = run(root, "--screens", str(project))
+            self.assertEqual(code, 0, out)
+
+    def test_screens_missing_file_and_png_are_findings(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base = pathlib.Path(tmp)
+            root = build_root(base)
+            project = self._project(base)
+            (project / "build" / "screen-01.js").unlink()
+            (project / "README.md").write_text("# proj\n\nBoards 01-home and 02-away.\n")
+            code, out = run(root, "--screens", str(project))
+            self.assertEqual(code, 1, out)
+            self.assertIn("screen-01", out)
+            self.assertIn("02-away", out)
+
+    def test_screens_flag_absent_default_unchanged(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base = pathlib.Path(tmp)
+            root = build_root(base)
+            project = self._project(base)
+            (project / "build" / "screen-01.js").unlink()
+            code, out = run(root)
+            self.assertEqual(code, 0, out)
+    def test_screens_build_module_systemexit_is_a_finding_not_a_crash(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base = pathlib.Path(tmp)
+            root = build_root(base)
+            project = self._project(base)
+            (project / "build" / "build.py").write_text("raise SystemExit(3)\n")
+            code_stream = io.StringIO()
+            with contextlib.redirect_stdout(code_stream):
+                code = docs_check.main(["--root", str(root), "--screens", str(project)])
+            out = code_stream.getvalue()
+            self.assertEqual(code, 1, out)
+            self.assertIn("cannot be loaded", out)
+            self.assertNotIn("Traceback", out)
+
+    def test_screens_board_mention_unicode_and_underscore(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base = pathlib.Path(tmp)
+            root = build_root(base)
+            project = self._project(base)
+            (project / "README.md").write_text(
+                "# proj\n\nBoards 01-home, 03-ana_sayfa and 02-ğüşı.\n")
+            code, out = run(root, "--screens", str(project))
+            self.assertEqual(code, 1, out)
+            self.assertIn("03-ana_sayfa", out)
+            self.assertIn("02-ğüşı", out)
+
     def test_template_placeholders_are_not_banned_vocabulary(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = build_root(

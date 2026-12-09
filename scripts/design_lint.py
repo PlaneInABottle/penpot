@@ -200,6 +200,10 @@ RULES: dict[str, dict] = {
         "severity": "high",
         "born_from": "fixture: lorem/TODO/Text left in the design",
         "corpus": {"tp": 0, "fp": 0, "ok": 0}},
+    "text.emoji": {
+        "severity": "high",
+        "born_from": "fixture: emoji in UI copy; use a glyph/icon set",
+        "corpus": {"tp": 0, "fp": 0, "ok": 0}},
     "text.unlaid": {
         "severity": "high",
         "born_from": "session: a 1x1 text box paints nothing and the exporter clips it",
@@ -365,6 +369,10 @@ def line_height_multiplier(raw: str | None) -> float | None:
 DESCENDERS = set("gjpqyçş,;()[]{}|/\\")
 
 
+# Pictograph, regional-indicator and transport blocks: dingbats/arrows (★ →) are glyphs, not emoji. Checked on every text node in the board.
+EMOJI = re.compile("[\U0001F300-\U0001F5FF\U0001F600-\U0001F64F\U0001F900-\U0001F9FF\U0001FA70-\U0001FAFF\U0001F1E6-\U0001F1FF\U0001F680-\U0001F6FF]")
+
+
 def has_descender(raw: str | None) -> bool:
     return any(ch in DESCENDERS for ch in str(raw or ""))
 
@@ -489,6 +497,34 @@ def lint(nodes: list[dict], rules: dict) -> list[dict]:
             stack.extend(by_parent.get(node["id"], []))
         return out
 
+    # Emoji is checked on every text node in the file, not only board
+    # subtrees: a loose text with no board ancestor is still shipped copy.
+    _by_id_all = {n.get("id"): n for n in nodes}
+
+    def _root_name(node: dict) -> str:
+        current, seen = node, set()
+        while current.get("parentId") and current.get("id") not in seen:
+            seen.add(current.get("id"))
+            nxt = _by_id_all.get(current.get("parentId"))
+            if nxt is None:
+                break
+            current = nxt
+        return current.get("name") or "?"
+
+    for node in nodes:
+        if node.get("type") != "text":
+            continue
+        match = EMOJI.search(node.get("text") or "")
+        if match:
+            findings.append({
+                "rule": "text.emoji",
+                "board": _root_name(node),
+                "severity": RULES["text.emoji"]["severity"],
+                "finding": f"emoji {match.group()!r} in {node.get('name')}: "
+                           f"{(node.get('text') or '')[:40]!r} \u2192 use a glyph/icon set, not emoji",
+                "group": family(node.get("name")),
+                "shape": node.get("name"),
+            })
     for board in boards:
         region = board["name"]
 

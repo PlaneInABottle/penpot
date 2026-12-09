@@ -29,11 +29,11 @@ option variety comes from `design-variety`. `scripts/helpers.js` symlinks the de
 | fix a failed or stale Penpot call | `penpot-mcp-operations/references/mcp-failures.md` |
 | a render shows the wrong paint or a gate passed on a bad screen | `penpot-mcp-operations` § Paint is not bind, then `design-verification` § Evidence |
 | add or change a lint rule | `design-verification` § Change discipline, then `scripts/test_lint_rules.py` |
+| review existing UI code against interface guidelines | global `web-design-guidelines` (code review only — never for designing a new screen) |
 
 ## Runtime
 
-The target is whatever `~/.config/opencode/.penpot-mcp-url` names: active design work runs on
-a hosted instance (no Docker, no local exporter fallback), and the compose stack below —
+The target is whatever `~/.config/opencode/.penpot-mcp-url` names: active design work runs on a hosted instance (no Docker, no local exporter fallback), and the compose stack below —
 project `penpot`, containers `penpot-penpot-*`, file `docker-compose.yaml` — is explicit
 self-host maintenance only. It starts nothing automatically: after a reboot, run `up -d` explicitly.
 
@@ -82,9 +82,9 @@ All live scripts need the plugin connected. Exit codes everywhere: `0` clean, `1
 | `python3 scripts/export_board.py --board <b> --page <p> --out design/<p>/shots` | one board per call |
 | `python3 scripts/crop_board.py --board <b> --page <p> --out shots/<b> [--regions n.json] [--region JSON] [--primary-action NAME]` | the 1:1 review; `--regions` repeatable; `--region` board-relative; `--primary-action` needs `--regions` |
 | `python3 scripts/crop_board.py --attest shots/<b>/manifest.json` | before any "reviewed 1:1" claim; also fails a missing PNG |
-| `python3 scripts/gate.py --pages <p1,p2> [--boards 01,05]` | one run: lint → QA → copy per page (+ux, export/crop); prints QA advisories and never calls them clean; coverage incomplete means an unconfigured lint rule |
+| `python3 scripts/gate.py --pages <p1,p2> [--boards 01,05] [--final --token-set <set>]` | one run: lint → QA → copy per page (+ux, export/crop); prints QA advisories and never calls them clean; coverage incomplete means an unconfigured lint rule; `--final` (preflight first, needs boards + `--token-set`) is the finished-screen claim — check documents offline with `gate.py preflight <project>` |
 | `python3 scripts/gate.py stage design/<p>/build/screen-NN.js` | the only `git add -f design/…` path |
-| `python3 design/<p>/build/build.py screen-NN [screen-MM …]` | REQUIRED project runner; batch screens changed together when supported: page/session affinity, fit poll, photos, flows, live `photos`/`links` counts, `RESULT ok|fail nulls=N` (not shipped by the template) |
+| `python3 design/<p>/build/build.py screen-NN [screen-MM …]` | REQUIRED project runner; batch screens changed together when supported: page/session affinity, fit poll, photos, flows, live `photos`/`links` counts, `RESULT ok|fail nulls=N` (template ships a skeleton runner only) |
 | `python3 scripts/penpot_exec.py [--read] --file design/<p>/build/screen-NN.js` | run a snippet; writer by default, `--read` passes a build session and never injects helpers |
 | `python3 scripts/patch_file.py <file> --old-file a.txt --new-file b.txt` | edit a build script |
 | `python3 scripts/import_media.py --url <url> --name <slot> --page <p> --board <b> --x 0 --y 0 --w <w> --h <h>` | generic import; replace `--url <url>` with `--search "<q>"` to search; prints source/provenance, persists nothing |

@@ -95,6 +95,5 @@ file, otherwise it returns `No Penpot instance connected for user token.`
 
 ## Scope of these claims
 
-Verified on a local 2.18.5 stack, one file open in the browser plugin. Not verified: Penpot
-cloud, other versions, several files open at once, or headless use. A row describes an
-observed failure; anything new stays a hypothesis until a call proves it.
+Verified on a local 2.18.5 stack, one file open in the browser plugin (last verified 2026). Not verified: Penpot cloud, other versions, several files open at once, or headless use. A row describes an observed failure; anything new stays a hypothesis until a call proves it.
+Row 26 is retired: this table contains no row 26 (grep-verified); retired numbers are never reused, so the count stays the observed set the SKILL reports.

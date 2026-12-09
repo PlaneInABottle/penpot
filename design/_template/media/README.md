@@ -25,5 +25,9 @@ Fields to persist for every accepted photo:
 | `board`, `page` | where it lands |
 | `role` | shows / proves / sets mood — a photo with no role is cut |
 | `source` | pinned Pexels URL; the key stays in the shell profile |
+| `creator` | photographer credited at the source |
+| `licence` | licence/terms recorded at the pinned source |
 | `query` | the search that produced it, for a re-run |
 | `crop` | committed aspect and what must survive it (face, hands, equipment) |
+
+Do not repeat the same stock subject across boards — one subject per role; a repeated subject reads as a placeholder, not a system.

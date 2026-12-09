@@ -74,8 +74,8 @@ placeholders fail `ux_gate` until answered, `craft-rules.json` declaring the tem
 surface palette, empty `copy-terms.json`, plus the `build/README.md` and `media/README.md` notes. Write the new `design/<name>/build/lib.js`
 from the four axes below; copying the previous project's `lib.js` is the failure this template
 exists to prevent. The generic importer does not write `media/provenance.json`; persist each
-accepted source there — that table is what a rebuild restores. The template ships no runner:
-provide `build/build.py` with the lossless-rebuild contract before claiming a screen.
+accepted source there — that table is what a rebuild restores. The template ships a skeleton runner
+(`--dry-run` only, live path unwired): wire it to the lossless-rebuild contract before claiming a screen.
 
 ## Foundations and components
 

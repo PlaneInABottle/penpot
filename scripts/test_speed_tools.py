@@ -170,7 +170,7 @@ console.log(JSON.stringify({
                                   capture_output=True, text=True)
         self.assertEqual(proc.returncode, 0, proc.stderr)
         data = json.loads(proc.stdout)
-        self.assertEqual(data["version"], "1.5.0")
+        self.assertEqual(data["version"], "1.5.1")
         self.assertEqual(data["readsAfter32"], 1, "32 bindings must resolve the set once")
         self.assertEqual(data["readsAfterMissing"], 1, "a missing token must reuse the cache")
         self.assertEqual(data["readsAfterSync"], 3, "syncTokens must invalidate and re-add")
@@ -620,6 +620,313 @@ class GateTest(unittest.TestCase):
         self.assertEqual(code, 2)
         self.assertIn("gate: ENVIRONMENT", buf.getvalue())
 
+    @staticmethod
+    def _good_project(base: pathlib.Path) -> pathlib.Path:
+        project = base / "proj"
+        (project / "build").mkdir(parents=True)
+        (project / "build" / "build.py").write_text(
+            'SCREENS = {"screen-01": ("Kurumsal", "01-ana-sayfa")}\n')
+        (project / "brief.md").write_text(
+            "# proj brief\n\n## 1. Product\nx\n\n"
+            "## 2. Direction\nsurface / density / navigation model\n\n"
+            "## 3. Story\nx\n\n## 4. Rhythm\nx\n\n## 5. Copy\nx\n\n"
+            "## 6. Media\nx\n\n## 7. Review\nhero choice and review scores\n\n"
+            "## 8. Gaps\nx\n")
+        (project / "principles.md").write_text(
+            "# stance\n\n## 1. Stance\nx\n\n## 2. Voice\nx\n\n"
+            "## 3. Composition\nx\n\n## 4. Open questions\nx\n")
+        (project / "ux-spec.json").write_text(json.dumps(
+            {"screens": [{"board": "01-ana-sayfa", "page": "Kurumsal"}]}))
+        (project / "tokens.json").write_text("{}")
+        return project
+
+    def _final_fake(self, project, seen, cfg):
+        def fake_step(label, argv, timeout):
+            seen.append((label, list(argv)))
+            if label.startswith("design_lint"):
+                pathlib.Path(argv[argv.index("--dump-nodes") + 1]).write_text("[]")
+                if cfg.get("lint_no_medium"):
+                    pathlib.Path(argv[argv.index("--json") + 1]).write_text('{"valid": true}')
+                else:
+                    pathlib.Path(argv[argv.index("--json") + 1]).write_text(json.dumps(
+                        {"valid": True, "summary": {"high": 0, "medium": cfg.get("medium", 0),
+                                                    "acknowledged": 0, "low": 0}}))
+                if cfg.get("lint_warning"):
+                    return {"step": label, "code": 0, "seconds": 0.0,
+                            "output": "page: Kurumsal shapes: 1\nwarning: surface.role is not configured\n"}
+                return {"step": label, "code": 0, "seconds": 0.0, "output": "page: Kurumsal shapes: 1\n"}
+            if label.startswith("design_qa") and cfg.get("qa_advisory"):
+                return {"step": label, "code": 0, "seconds": 0.0,
+                        "output": "findings:\n  - 1 shape(s) use a hard-coded fill\nverdict: findings (non-strict)\n"}
+            if label.startswith("export_board"):
+                if not cfg.get("export_no_png"):
+                    shots = project / "shots"
+                    shots.mkdir(parents=True, exist_ok=True)
+                    (shots / "01-ana-sayfa.png").write_bytes(b"png")
+            if label.startswith("rhythm"):
+                cfg["rhythm_nodes_existed"] = pathlib.Path(argv[2]).is_file()
+                return {"step": label, "code": cfg.get("rhythm_code", 0), "seconds": 0.0, "output": ""}
+            return {"step": label, "code": 0, "seconds": 0.0, "output": ""}
+        return fake_step
+
+    def test_final_requires_boards_token_set_and_tokens_file(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            project = self._good_project(pathlib.Path(tmp))
+            seen: list = []
+            fake = self._final_fake(project, seen, {})
+            buf = io.StringIO()
+            with mock.patch.object(gate, "run_step", fake), contextlib.redirect_stdout(buf):
+                self.assertEqual(gate.gate(["Kurumsal"], [], project, 30,
+                                           final=True, token_set="core"), 2)
+                self.assertEqual(gate.gate(["Kurumsal"], ["01"], project, 30,
+                                           final=True, token_set=None), 2)
+            (project / "tokens.json").unlink()
+            with mock.patch.object(gate, "run_step", fake), contextlib.redirect_stdout(buf):
+                self.assertEqual(gate.gate(["Kurumsal"], ["01"], project, 30,
+                                           final=True, token_set="core"), 2)
+            self.assertEqual(seen, [], "a final gate without its prerequisites runs no step")
+
+    def test_final_runs_full_step_set_and_passes_clean(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            project = self._good_project(pathlib.Path(tmp))
+            seen: list = []
+            cfg: dict = {}
+            buf = io.StringIO()
+            with mock.patch.object(gate, "run_step", self._final_fake(project, seen, cfg)), \
+                    contextlib.redirect_stdout(buf):
+                code = gate.gate(["Kurumsal"], ["01"], project, 30, final=True, token_set="core")
+            text = buf.getvalue()
+            self.assertEqual(code, 0, text)
+            labels = [label for label, _ in seen]
+            self.assertTrue(labels[0].startswith("tokens_sync"), labels)
+            argv_of = {label: argv for label, argv in seen}
+            sync_argv = argv_of[labels[0]]
+            self.assertIn("--check", sync_argv)
+            self.assertEqual(sync_argv[sync_argv.index("--set") + 1], "core")
+            self.assertEqual(sync_argv[sync_argv.index("--file") + 1],
+                             str(project / "tokens.json"))
+            contrast_argv = argv_of["contrast_audit Kurumsal"]
+            self.assertIn("--exit-manual", contrast_argv)
+            self.assertEqual(contrast_argv[contrast_argv.index("--page") + 1], "Kurumsal")
+            self.assertTrue(cfg.get("rhythm_nodes_existed"), "rhythm must receive an existing nodes file")
+            rhythm_argv = argv_of["rhythm Kurumsal"]
+            self.assertTrue(rhythm_argv[2].endswith("nodes-Kurumsal.json"), rhythm_argv)
+            self.assertIn("rhythm Kurumsal", labels)
+            self.assertLess(labels.index("crop_board 01-ana-sayfa"),
+                            labels.index("crop_attest 01-ana-sayfa"))
+            attest_argv = argv_of["crop_attest 01-ana-sayfa"]
+            self.assertIn("--attest", attest_argv)
+            self.assertEqual(attest_argv[attest_argv.index("--attest") + 1],
+                             str(project / "shots" / "01-ana-sayfa" / "manifest.json"))
+
+    def test_final_advisory_warning_and_medium_fail(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            project = self._good_project(pathlib.Path(tmp))
+            for cfg, kwargs in (({"qa_advisory": True}, {}),
+                                ({"lint_warning": True}, {}),
+                                ({"medium": 2}, {}),
+                                ({"medium": 2}, {"max_medium": 5})):
+                seen: list = []
+                buf = io.StringIO()
+                with mock.patch.object(gate, "run_step", self._final_fake(project, seen, cfg)), \
+                        contextlib.redirect_stdout(buf):
+                    code = gate.gate(["Kurumsal"], ["01"], project, 30,
+                                     final=True, token_set="core", **kwargs)
+                expected = 0 if kwargs.get("max_medium") else 1
+                self.assertEqual(code, expected, (cfg, kwargs, buf.getvalue()))
+
+    def test_final_rhythm_exit1_is_advisory_exit2_is_environment(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            project = self._good_project(pathlib.Path(tmp))
+            for rhythm_code, expected in ((1, 0), (2, 2)):
+                seen: list = []
+                with mock.patch.object(gate, "run_step",
+                                       self._final_fake(project, seen, {"rhythm_code": rhythm_code})), \
+                        contextlib.redirect_stdout(io.StringIO()):
+                    self.assertEqual(gate.gate(["Kurumsal"], ["01"], project, 30,
+                                               final=True, token_set="core"), expected)
+
+    def test_default_pass_without_boards_is_partial(self):
+        def fake_step(label, argv, timeout):
+            return {"step": label, "code": 0, "seconds": 0.0, "output": ""}
+        buf = io.StringIO()
+        with mock.patch.object(gate, "run_step", fake_step), contextlib.redirect_stdout(buf):
+            code = gate.gate(["Mobil"], [], gate.DEFAULT_PROJECT, 30)
+        text = buf.getvalue()
+        self.assertEqual(code, 0, text)
+        self.assertIn("PASS (partial", text)
+        self.assertIn("not a finished-screen claim", text)
+
+    def test_final_preflight_failure_stops_before_steps(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            project = self._good_project(pathlib.Path(tmp))
+            (project / "brief.md").unlink()
+            seen: list = []
+            buf = io.StringIO()
+            with mock.patch.object(gate, "run_step", self._final_fake(project, seen, {})), \
+                    contextlib.redirect_stdout(buf):
+                code = gate.gate(["Kurumsal"], ["01"], project, 30, final=True, token_set="core")
+            self.assertEqual(code, 2, buf.getvalue())
+            self.assertIn("preflight:", buf.getvalue())
+            self.assertEqual(seen, [])
+    def test_gate_reuses_dumped_nodes_and_keep_nodes_copies_them(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            project = self._good_project(pathlib.Path(tmp))
+            seen: list = []
+
+            def fake_step(label, argv, timeout):
+                seen.append((label, list(argv)))
+                if label.startswith("design_lint"):
+                    pathlib.Path(argv[argv.index("--dump-nodes") + 1]).write_text("[]")
+                return {"step": label, "code": 0, "seconds": 0.0, "output": ""}
+
+            keep = pathlib.Path(tmp) / "kept"
+            buf = io.StringIO()
+            with mock.patch.object(gate, "run_step", fake_step), contextlib.redirect_stdout(buf):
+                code = gate.gate(["Kurumsal"], [], project, 30, keep_nodes=keep)
+            self.assertEqual(code, 0, buf.getvalue())
+            argv_of = {label: argv for label, argv in seen}
+            self.assertIn("--from-nodes", argv_of["copy_lint Kurumsal"])
+            self.assertIn("--from-nodes", argv_of["ux_gate"])
+            ux_argv = argv_of["ux_gate"]
+            assignment = ux_argv[ux_argv.index("--from-nodes") + 1]
+            self.assertTrue(assignment.startswith("Kurumsal="), assignment)
+            self.assertEqual((keep / "nodes-Kurumsal.json").read_text(), "[]")
+    def test_preflight_good_project_and_subcommand_pass(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            project = self._good_project(pathlib.Path(tmp))
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                self.assertEqual(gate.preflight(project), 0)
+                self.assertEqual(gate.main(["preflight", str(project)]), 0)
+            self.assertIn("preflight: ok", buf.getvalue())
+
+    def test_preflight_bad_project_lists_each_gap_exit2(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            project = self._good_project(pathlib.Path(tmp))
+            brief = (project / "brief.md").read_text().replace("hero choice", "choice")
+            (project / "brief.md").write_text(brief + "\nstill a <project> stub\n")
+            principles = (project / "principles.md").read_text().replace("## 4.", "## later.")
+            (project / "principles.md").write_text(principles)
+            (project / "ux-spec.json").write_text('{"screens": []}')
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                code = gate.main(["preflight", str(project)])
+            text = buf.getvalue()
+            self.assertEqual(code, 2, text)
+            self.assertIn("§7 missing hero", text)
+            self.assertIn("principles.md §4 heading missing", text)
+            self.assertIn("screens is empty", text)
+            self.assertIn("<project> placeholder", text)
+
+    def test_preflight_template_directory_itself_is_exempt(self):
+        self.assertEqual(gate.preflight_problems(gate.ROOT / "design" / "_template"), [])
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            self.assertEqual(gate.preflight(gate.ROOT / "design" / "_template"), 0)
+    def _project_with_brief(self, base: pathlib.Path, brief: str) -> pathlib.Path:
+        project = base / "proj"
+        (project / "build").mkdir(parents=True)
+        (project / "build" / "build.py").write_text(
+            'SCREENS = {"screen-01": ("Kurumsal", "01-ana-sayfa")}\n')
+        (project / "brief.md").write_text(brief)
+        (project / "principles.md").write_text(
+            "# duruş\n\n## 1. Stance\nx\n\n## 2. Voice\nx\n\n"
+            "## 3. Composition\nx\n\n## 4. Open questions\nx\n")
+        (project / "ux-spec.json").write_text(json.dumps(
+            {"screens": [{"board": "01-ana-sayfa", "page": "Kurumsal"}]}))
+        (project / "tokens.json").write_text("{}")
+        return project
+
+    def test_preflight_turkish_axes_and_review_pass(self):
+        brief = (
+            "# proje brief\n\n## 1. Product\nx\n\n"
+            "## 2. Direction\n- Dört eksen: yüzey koyu / yoğunluk 64px satır / "
+            "navigasyon alt bar / derinlik cetveli.\n\n"
+            "## 3. Story\nx\n\n## 4. Rhythm\nx\n\n## 5. Copy\nx\n\n"
+            "## 6. Media\nx\n\n## 7. Review\nhero seçimi ve bağımsız inceleme skorları\n\n"
+            "## 8. Gaps\nx\n")
+        with tempfile.TemporaryDirectory() as tmp:
+            project = self._project_with_brief(pathlib.Path(tmp), brief)
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                self.assertEqual(gate.preflight(project), 0, buf.getvalue())
+
+    def test_preflight_unnumbered_gap_appendix_satisfies_section8(self):
+        brief = (
+            "# proj brief\n\n## 1. Product\nx\n\n"
+            "## 2. Direction\nsurface / density / navigation model\n\n"
+            "## 3. Story\nx\n\n## 4. Rhythm\nx\n\n## 5. Copy\nx\n\n"
+            "## 6. Media\nx\n\n## 7. Review\nhero choice and review scores\n\n"
+            "## Açık konular\nbilinmeyenler burada\n")
+        with tempfile.TemporaryDirectory() as tmp:
+            project = self._project_with_brief(pathlib.Path(tmp), brief)
+            self.assertEqual(gate.preflight_problems(project), [])
+
+    def test_preflight_page_placeholder_counts_only_in_ux_spec(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            project = self._good_project(pathlib.Path(tmp))
+            brief = (project / "brief.md").read_text()
+            # Backticked command templates in prose are not residue (ihkd DoD lines).
+            (project / "brief.md").write_text(brief + "\nRun `--page <page>` with `<token-set>`.\n")
+            self.assertEqual(gate.preflight_problems(project), [])
+            (project / "ux-spec.json").write_text(json.dumps(
+                {"screens": [{"board": "01-ana-sayfa", "page": "<page>"}]}))
+            problems = gate.preflight_problems(project)
+            self.assertTrue(any("<page>" in p and "ux-spec" in p for p in problems), problems)
+    def test_final_export_without_png_is_environment_not_pass(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            project = self._good_project(pathlib.Path(tmp))
+            seen: list = []
+            buf = io.StringIO()
+            with mock.patch.object(gate, "run_step",
+                                   self._final_fake(project, seen, {"export_no_png": True})), \
+                    contextlib.redirect_stdout(buf):
+                code = gate.gate(["Kurumsal"], ["01"], project, 30,
+                                 final=True, token_set="core")
+            text = buf.getvalue()
+            self.assertEqual(code, 2, text)
+            self.assertIn("crop_board 01-ana-sayfa", text)
+            self.assertIn("no render", text)
+            self.assertNotIn("crop_attest", text)
+            self.assertNotIn("gate: PASS", text)
+
+    def test_default_export_without_png_is_not_a_pass(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            project = self._good_project(pathlib.Path(tmp))
+            seen: list = []
+            buf = io.StringIO()
+            with mock.patch.object(gate, "run_step",
+                                   self._final_fake(project, seen, {"export_no_png": True})), \
+                    contextlib.redirect_stdout(buf):
+                code = gate.gate(["Kurumsal"], ["01"], project, 30)
+            text = buf.getvalue()
+            self.assertNotEqual(code, 0, text)
+            self.assertIn("crop_board 01-ana-sayfa", text)
+            self.assertNotIn("gate: PASS", text)
+
+    def test_final_missing_medium_key_is_environment(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            project = self._good_project(pathlib.Path(tmp))
+            seen: list = []
+            buf = io.StringIO()
+            with mock.patch.object(gate, "run_step",
+                                   self._final_fake(project, seen, {"lint_no_medium": True})), \
+                    contextlib.redirect_stdout(buf):
+                code = gate.gate(["Kurumsal"], ["01"], project, 30,
+                                 final=True, token_set="core")
+            text = buf.getvalue()
+            self.assertEqual(code, 2, text)
+            self.assertIn("medium count unproven", text)
+    def test_preflight_nav_substring_does_not_pass_navigation(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            project = self._good_project(pathlib.Path(tmp))
+            brief = (project / "brief.md").read_text().replace("navigation", "karnaval")
+            (project / "brief.md").write_text(brief)
+            problems = gate.preflight_problems(project)
+            self.assertTrue(any("navigation" in p for p in problems), problems)
+            (project / "brief.md").write_text(brief.replace("karnaval", "nav:"))
+            self.assertEqual(gate.preflight_problems(project), [])
     def test_stage_adds_ignored_design_files_with_force(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp)
@@ -640,6 +947,41 @@ class GateTest(unittest.TestCase):
             self.assertIn("A  design/p/f.js", status)
             self.assertIn("A  plain.txt", status)
 
+
+class TemplateBuildTest(unittest.TestCase):
+    """The shipped template skeleton: dry-run proves wiring, never a claim."""
+
+    TEMPLATE_BUILD = HERE.parent / "design" / "_template" / "build" / "build.py"
+
+    def _run(self, *argv):
+        return subprocess.run([sys.executable, str(self.TEMPLATE_BUILD), *argv],
+                              capture_output=True, text=True, timeout=60)
+
+    def test_dry_run_screen_01_ok_result_schema(self):
+        proc = self._run("screen-01", "--dry-run")
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        result = [ln for ln in proc.stdout.splitlines() if ln.startswith("RESULT")]
+        self.assertEqual(len(result), 1, proc.stdout)
+        self.assertRegex(result[0],
+                         r"^RESULT ok mode=dry texts=\d+ gaps=\d+ photos=\d+/\d+ "
+                         r"links=\d+/\d+ nulls=\d+$")
+
+    def test_live_path_is_refused_by_the_skeleton(self):
+        proc = self._run("screen-01")
+        self.assertEqual(proc.returncode, 2, proc.stdout + proc.stderr)
+        self.assertIn("RESULT fail mode=live", proc.stdout)
+    def test_unknown_screen_fails_result_and_exit_match(self):
+        proc = self._run("screen-99", "--dry-run")
+        self.assertNotEqual(proc.returncode, 0)
+        self.assertIn("RESULT fail mode=dry", proc.stdout)
+
+    @unittest.skipUnless(shutil.which("node"), "node is not installed")
+    def test_template_js_files_parse(self):
+        for name in ("lib.js", "screen-01.js", "flows.js"):
+            path = self.TEMPLATE_BUILD.parent / name
+            proc = subprocess.run(["node", "--check", str(path)],
+                                  capture_output=True, text=True, timeout=60)
+            self.assertEqual(proc.returncode, 0, f"{name}: {proc.stderr}")
 
 class BuildTest(unittest.TestCase):
     @classmethod

@@ -122,6 +122,62 @@ class InkVsBoxTest(unittest.TestCase):
         self.assertEqual(_findings([_board(), _text("t")], "overflows its container"), [])
 
 
+class TemplateCraftRulesTest(unittest.TestCase):
+    def test_template_craft_rules_use_only_default_keys_with_template_values(self):
+        path = HERE.parent / "design" / "_template" / "craft-rules.json"
+        rules = json.loads(path.read_text())
+        unknown = {key for key in rules if not key.startswith("_") and key not in design_lint.DEFAULTS}
+        self.assertEqual(unknown, set(), f"template keys design_lint never reads: {unknown}")
+        self.assertEqual(rules["max_uppercase_ratio"], 0.25)
+        self.assertEqual(rules["max_measure_chars"], 65)
+        self.assertEqual(design_lint.palette_problems(rules), [])
+        self.assertIn("max_uppercase_ratio", rules.get("_why", ""))
+    def test_template_uppercase_ceiling_bites_below_the_default(self):
+        path = HERE.parent / "design" / "_template" / "craft-rules.json"
+        template_rules = json.loads(path.read_text())
+        nodes = [_board(), _text("display", y=100, size=48, text="Display sentence")]
+        for i in range(10):
+            sample = "ABCDEF GHIJ" if i < 3 else "Copy here now"
+            nodes.append(_text(f"t{i}", y=220 + i * 90, text=sample))
+        # 3 of 11 texts uppercase = 0.27: over the template 0.25, under the 0.35 default.
+        code, out, _doc = _run_lint(nodes, rules=template_rules)
+        self.assertIn("uppercase-tracked (ceiling 0.25)", out, out)
+        self.assertTrue(any(f["rule"] == "type.uppercase" and f["severity"] == "medium"
+                            for f in _doc["findings"]), _doc)
+        _code2, out2, doc2 = _run_lint(nodes)
+        self.assertNotIn("uppercase-tracked", out2)
+        self.assertFalse(any(f["rule"] == "type.uppercase" for f in doc2["findings"]), doc2)
+class EmojiRuleTest(unittest.TestCase):
+    def test_emoji_in_copy_is_high(self):
+        text = _text("t", text="Merhaba 😀")
+        findings = _findings([_board(), text], "emoji")
+        self.assertEqual(len(findings), 1, findings)
+        self.assertEqual(findings[0]["rule"], "text.emoji")
+        self.assertEqual(findings[0]["severity"], "high")
+
+    def test_rocket_and_flag_are_high(self):
+        for sample in ("🚀 fırlat", "🇹🇷 bayrak"):
+            text = _text("t", text=sample)
+            findings = [f for f in _findings([_board(), text], "emoji")]
+            self.assertEqual(len(findings), 1, sample)
+            self.assertEqual(findings[0]["severity"], "high")
+
+    def test_emoji_without_font_size_is_still_high(self):
+        node = _node(id="t", name="no-size label", type="text", parentId="pg",
+                     parent="pg", x=120, y=100, w=300, h=22, fill="#0E1318",
+                     fontSize=None, lineHeight=None, text="🚀")
+        rules = [(rule, sev) for rule, sev in _rules([_board(), node])
+                 if rule == "text.emoji"]
+        self.assertEqual(rules, [("text.emoji", "high")])
+    def test_loose_text_outside_any_board_is_high(self):
+        node = _node(id="loose", name="loose label", type="text", parentId=None,
+                     parent=None, x=0, y=0, w=300, h=22, fill="#0E1318",
+                     fontSize=16, lineHeight="1.5", text="🚀 loose")
+        rules = [(rule, sev) for rule, sev in _rules([node]) if rule == "text.emoji"]
+        self.assertEqual(rules, [("text.emoji", "high")])
+    def test_dingbat_and_arrow_are_not_emoji(self):
+        text = _text("t", text="★ → işaret")
+        self.assertEqual([f for f in _rules([_board(), text]) if f[0] == "text.emoji"], [])
 class MinGapTest(unittest.TestCase):
     def _stack(self, meta_y, rule=True):
         nodes = [_board(),

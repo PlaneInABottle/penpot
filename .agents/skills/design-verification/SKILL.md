@@ -90,7 +90,7 @@ Anything not covered is reported as a gap, never as done.
   Passing its thresholds proves compliance, not design.
 - **Flows**: list `page.flows` and confirm each starts from the board you claim.
 - **Independent critique is not optional.** The maker's own review is not evidence; see
-  `ux-design-process` §7 for the scored rubric and the `region · severity · observed` format.
+  `ux-design-process` §7 for the scored rubric and the `region · score · observed vs expectation` format.
 - **Report** the exact page, board and token-set names, separating what was verified from
   what was inferred.
 

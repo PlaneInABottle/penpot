@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Docs check: the instruction tree stays short, linked and project-neutral.
 
-    docs_check.py [--root .] [--json]
+    docs_check.py [--root .] [--json] [--screens design/<project>]
 
 Four checks over `AGENTS.md`, `README.md`, `.agents/skills/**/*.md` and the
 `design/_template/**/*.md` recipe:
@@ -22,12 +22,17 @@ deliberate — a fuzzy detector would flag distinct rules that share vocabulary.
 Collapse an ownership duplicate in the prose instead of teaching this script an
 algorithm.
 
+`--screens PROJECT` is opt-in (the default run is unchanged): a relative
+PROJECT is resolved under `--root` when it exists there, else under the cwd;
+pass an absolute path to be unambiguous. The resolved path is printed.
+
 Exit codes: 0 clean, 1 finding(s), 2 environment (root or a manifest file missing).
 """
 
 from __future__ import annotations
 
 import argparse
+import importlib.util
 import json
 import pathlib
 import re
@@ -151,13 +156,76 @@ def check_repeats(root: pathlib.Path, files: list[pathlib.Path]) -> list[dict]:
     return findings
 
 
+
+BOARD_MENTION = re.compile(r"\b(\d\d-[^\W\d_][\w-]*)\b", re.UNICODE)
+
+
+def check_screens(project: pathlib.Path) -> list[dict]:
+    """Opt-in project consistency: SCREENS <-> build files, README boards <-> shots PNGs."""
+    findings: list[dict] = []
+
+    def add(detail: str) -> None:
+        findings.append({"kind": "screens", "path": project.name, "detail": detail})
+
+    build_py = project / "build" / "build.py"
+    screens: dict = {}
+    if not build_py.is_file():
+        add(f"missing build/build.py (no SCREENS to check)")
+    else:
+        spec = importlib.util.spec_from_file_location("docs_check_screens", build_py)
+        if spec is None or spec.loader is None:
+            add("build/build.py cannot be loaded")
+        else:
+            module = importlib.util.module_from_spec(spec)
+            try:
+                spec.loader.exec_module(module)
+            except BaseException as exc:  # a broken runner (SystemExit included) is a finding, not a crash
+                add(f"build/build.py cannot be loaded ({exc})")
+            else:
+                raw = getattr(module, "SCREENS", None)
+                if not isinstance(raw, dict) or not raw:
+                    add("build/build.py has no SCREENS entries")
+                else:
+                    screens = raw
+    for key, value in screens.items():
+        if not (project / "build" / f"{key}.js").is_file():
+            add(f"SCREENS entry {key} has no build/{key}.js")
+        if not (isinstance(value, (list, tuple)) and len(value) == 2):
+            add(f"SCREENS entry {key} is not a (page, board) pair")
+    if screens:
+        for path in sorted((project / "build").glob("screen-*.js")):
+            if path.stem not in screens:
+                add(f"build/{path.name} is not in SCREENS")
+
+    readme = project / "README.md"
+    if not readme.is_file():
+        add("missing README.md (board list to check against shots/)")
+    else:
+        boards = sorted(set(BOARD_MENTION.findall(readme.read_text(encoding="utf-8", errors="replace"))))
+        for board in boards:
+            if not (project / "shots" / f"{board}.png").is_file():
+                add(f"README board {board} has no shots/{board}.png")
+    return findings
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Check the instruction tree: length, links, vocabulary.")
     parser.add_argument("--root", default=str(pathlib.Path(__file__).resolve().parent.parent))
     parser.add_argument("--json", action="store_true", help="machine-readable report")
+    parser.add_argument("--screens", metavar="PROJECT",
+                        help="also check PROJECT: SCREENS entries vs build files and README boards vs shots PNGs")
     args = parser.parse_args(argv)
 
     root = pathlib.Path(args.root).resolve()
+    screens_project: pathlib.Path | None = None
+    if args.screens:
+        candidate = pathlib.Path(args.screens)
+        if not candidate.is_absolute():
+            under_root = root / candidate
+            candidate = under_root if under_root.exists() else pathlib.Path.cwd() / candidate
+        screens_project = candidate.resolve()
+        if not screens_project.is_dir():
+            print(f"screens project not found: {args.screens}", file=sys.stderr)
+            return 2
     if not root.is_dir():
         print(f"root not found: {root}", file=sys.stderr)
         return 2
@@ -167,15 +235,22 @@ def main(argv: list[str] | None = None) -> int:
         return 2
 
     findings = check_lines(root) + check_links(root, files) + check_banned(root, files) + check_repeats(root, files)
+    if screens_project is not None:
+        findings += check_screens(screens_project)
     missing = any(item["kind"] == "missing" for item in findings)
 
     if args.json:
-        print(json.dumps({"root": str(root), "files": len(files), "manifest": MANIFEST, "findings": findings}, indent=2))
+        report = {"root": str(root), "files": len(files), "manifest": MANIFEST, "findings": findings}
+        if screens_project is not None:
+            report["screens"] = str(screens_project)
+        print(json.dumps(report, indent=2))
     else:
         for rel, ceiling in MANIFEST.items():
             path = root / rel
             count = len(path.read_text(encoding="utf-8").splitlines()) if path.is_file() else -1
             print(f"  {count:>4}/{ceiling:<4} {rel}")
+        if screens_project is not None:
+            print(f"screens: {screens_project}")
         print(f"files: {len(files)}  findings: {len(findings)}")
         for item in findings:
             print(f"  - {item['kind']}: {item['path']}: {item['detail']}")

@@ -1,5 +1,7 @@
 {
-  "_why": "surface.role skips a project whose palette is not declared. The alt value matches tokens.json color.surface.alt (#EAEAE8); change both together.",
+  "_why": "surface.role skips a project whose palette is not declared. The alt value matches tokens.json color.surface.alt (#EAEAE8); change both together. max_uppercase_ratio 0.25 and max_measure_chars 65 are tighter than the DEFAULTS (0.35 / 80) because the template copy is short and label-light; loosen only with a brief reason.",
   "surface_white": ["#FFFFFF"],
-  "surface_alt": ["#EAEAE8"]
+  "surface_alt": ["#EAEAE8"],
+  "max_uppercase_ratio": 0.25,
+  "max_measure_chars": 65
 }

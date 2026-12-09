@@ -21,7 +21,8 @@ Large text (>=24px, or >=19px semibold+) is held to 3.0, everything else to
 --min (default 4.5).
 
 Exit codes: 0 no automatic failure (manual items may remain — read the verdict),
-1 failing pair, 2 environment problem.
+1 failing pair, 2 environment problem. With `--exit-manual` the exit is also 1
+when manual/unknown items remain or nothing was checked.
 """
 
 from __future__ import annotations
@@ -220,6 +221,8 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--min", type=float, default=4.5)
     ap.add_argument("--ignore", action="append", default=[],
                     help="skip shapes whose name starts with this prefix (documented decorative only); repeatable")
+    ap.add_argument("--exit-manual", action="store_true",
+                    help="exit 1 when manual/unknown items remain or nothing was checked (default: exit 0)")
     args = ap.parse_args(argv)
 
     try:
@@ -254,7 +257,11 @@ def main(argv: list[str] | None = None) -> int:
         print("verdict: NOTHING CHECKED — no automatic pair resolved; not a pass")
     else:
         print("verdict: PASS — every checked text resolved to an opaque solid background")
-    return 1 if fails else 0
+    if fails:
+        return 1
+    if args.exit_manual and (manual or report["checked"] == 0):
+        return 1
+    return 0
 
 
 if __name__ == "__main__":

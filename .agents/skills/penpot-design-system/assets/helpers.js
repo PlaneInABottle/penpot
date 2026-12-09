@@ -15,7 +15,7 @@
  * - return JSON-serializable summaries, never shapes
  */
 const H = {
-  version: "1.5.0",
+  version: "1.5.1",
 
   /**
    * Token sets are resolved once per generation, not once per binding.
@@ -150,7 +150,7 @@ const H = {
     return { applied: true, value: String(token.value) };
   },
 
-  /** Paints the token's literal colour and binds it, in the only order that works. */
+  /** Paints the token's literal colour only; binding is apply()'s job. */
   paint(shape, setName, tokenName) {
     const token = this.tokens(setName).byName[tokenName] || null;
     if (!token) return { painted: false };

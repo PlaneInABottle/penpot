@@ -14,7 +14,8 @@ An absent file or an empty `terms` list means the project declares no
 dictionary: exit 0 before any plugin call. A malformed schema is an error.
 
 Exit codes: 0 clean or no terms declared, 1 findings or bad schema, 2 environment
-or transport.
+or transport. A `--from-nodes` dump that is not a node list, misses required
+fields, or carries no text nodes is exit 2 (NOTHING CHECKED) — never a silent clean.
 """
 
 from __future__ import annotations
@@ -110,14 +111,38 @@ def load_terms(path: pathlib.Path) -> tuple[list[str], list[str], int, int]:
     return terms, allow, min_term_len, min_word_len
 
 
+def validate_nodes(nodes: object) -> None:
+    """Dump schema gate: a collector node list, or ValueError with the reason.
+
+    Every node needs an `id`; text nodes also need a `name` (the finding
+    report cites it) and a string-or-null `text`. Anything else is an
+    input/environment error at the
+    boundary, never a KeyError traceback inside the lint.
+    """
+    if not isinstance(nodes, list):
+        raise ValueError("expected a node list (a design_lint --dump-nodes file), "
+                         f"got {type(nodes).__name__}")
+    for index, node in enumerate(nodes):
+        if not isinstance(node, dict):
+            raise ValueError(f"node {index} is not an object")
+        if not node.get("id"):
+            raise ValueError(f"node {index} ({node.get('name', '?')}) has no id")
+        if node.get("type") == "text" and not node.get("name"):
+            raise ValueError(f"text node {node.get('id')} has no name")
+        if (node.get("type") == "text" and "text" in node
+                and not isinstance(node["text"], (str, type(None)))):
+            raise ValueError(f"text node {node.get('id')} text must be a string or null, "
+                             f"got {type(node['text']).__name__}")
+
+
 def lint_texts(nodes: list[dict], terms: list[str], allow: list[str],
                min_term_len: int, min_word_len: int) -> list[dict]:
-    by_id = {node["id"]: node for node in nodes}
+    by_id = {node.get("id"): node for node in nodes if isinstance(node, dict)}
 
     def board_of(node: dict) -> str:
         current, seen = node, set()
-        while current.get("parentId") and current["id"] not in seen:
-            seen.add(current["id"])
+        while current.get("parentId") and current.get("id") not in seen:
+            seen.add(current.get("id"))
             current = by_id.get(current["parentId"], current)
         return current.get("name") or "?"
 
@@ -129,16 +154,18 @@ def lint_texts(nodes: list[dict], terms: list[str], allow: list[str],
                                             min_term_len, min_word_len):
             findings.append({
                 "board": board_of(node),
-                "node": node["name"],
+                "node": node.get("name") or "?",
                 "severity": "medium",
-                "finding": f"{node['name']} says {wrong!r} — likely {term!r} ({text[:48]!r})",
+                "finding": f"{node.get('name') or '?'} says {wrong!r} — likely {term!r} ({text[:48]!r})",
             })
     return findings
 
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--page", required=True)
+    parser.add_argument("--page", help="page to lint live (required unless --from-nodes)")
+    parser.add_argument("--from-nodes", type=pathlib.Path,
+                        help="lint a frozen design_lint --dump-nodes file offline; no plugin call")
     parser.add_argument("--project", type=pathlib.Path, default=pathlib.Path("design/ihkd"))
     parser.add_argument("--json", type=pathlib.Path)
     args = parser.parse_args(argv)
@@ -155,26 +182,50 @@ def main(argv: list[str] | None = None) -> int:
         print(f"copy_lint: no terms declared in {terms_file}; nothing to check")
         return 0
 
-    try:
-        url = load_url()
-        nodes = payload(call_execute_code(
-            url, COLLECT.replace("__PAGE__", json.dumps(args.page)), write=False))
-        if not isinstance(nodes, list):
-            fail("collector returned no node list")
-    except McpError as exc:
-        fail(str(exc))
-    except (urllib.error.URLError, TimeoutError, OSError) as exc:
-        fail(f"{type(exc).__name__}: {exc}")
+    page_label = args.page
+    if args.from_nodes:
+        try:
+            nodes = json.loads(args.from_nodes.read_text())
+        except (OSError, json.JSONDecodeError) as exc:
+            fail(f"{args.from_nodes}: {exc}")
+        try:
+            validate_nodes(nodes)
+        except ValueError as exc:
+            fail(f"{args.from_nodes}: {exc}")
+        page_label = page_label or args.from_nodes.stem.replace(".nodes", "")
+    else:
+        if not args.page:
+            parser.error("--page or --from-nodes is required")
+        try:
+            url = load_url()
+            nodes = payload(call_execute_code(
+                url, COLLECT.replace("__PAGE__", json.dumps(args.page)), write=False))
+        except McpError as exc:
+            fail(str(exc))
+        except (urllib.error.URLError, TimeoutError, OSError) as exc:
+            fail(f"{type(exc).__name__}: {exc}")
+        try:
+            validate_nodes(nodes)
+        except ValueError as exc:
+            fail(f"collector returned an invalid node list: {exc}")
 
     findings = lint_texts(nodes, terms, allow, min_term_len, min_word_len)
-    print(f"page: {args.page}  terms: {len(terms)}  findings: {len(findings)}")
+    print(f"page: {page_label}  terms: {len(terms)}  findings: {len(findings)}")
+    checked = sum(1 for n in nodes
+                  if n.get("type") == "text" and (n.get("text") or "").strip())
+    if checked == 0:
+        print("  NOTHING CHECKED — no text nodes to lint; this is not a clean result")
+        if args.json:
+            args.json.write_text(json.dumps({"page": page_label, "findings": findings}, indent=2) + "\n")
+            print(f"wrote {args.json}")
+        return 2
     for finding in findings:
         print(f"  [{finding['severity']:<6}] {finding['board']}: {finding['finding']}")
     if not findings:
         print("  clean on the copy dictionary — that proves the dictionary covered the page, not the copy")
 
     if args.json:
-        args.json.write_text(json.dumps({"page": args.page, "findings": findings}, indent=2) + "\n")
+        args.json.write_text(json.dumps({"page": page_label, "findings": findings}, indent=2) + "\n")
         print(f"wrote {args.json}")
     return 1 if findings else 0
 

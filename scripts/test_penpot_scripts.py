@@ -1146,11 +1146,12 @@ class RebuildContractDocsTest(unittest.TestCase):
     def test_template_requires_the_project_runner_contract(self):
         text = (HERE.parent / "design" / "_template" / "build" / "README.md").read_text(
             encoding="utf-8")
-        self.assertIn("does **not** ship one", text)
+        self.assertIn("**skeleton** runner", text)
+        self.assertIn("live path is unwired", text)
         self.assertIn("raw", text)
         self.assertIn("not a rebuild", text)
         for needle in ("currentPage", "fit", "photos", "links", "flows.js",
-                       "RESULT ok|fail nulls=N"):
+                       "RESULT ok|fail mode=dry|live texts=N gaps=N photos=N/N links=N/N nulls=N"):
             self.assertIn(needle, text)
 
 
@@ -1222,6 +1223,37 @@ class ContrastAuditTest(unittest.TestCase):
         report = contrast_audit.resolve(data)
         self.assertEqual(report["checked"], 0)
         self.assertIn("no painted shape", report["manual"][0]["reason"])
+
+    def _main(self, data, extra=()):
+        buf = io.StringIO()
+        with mock.patch.object(contrast_audit, "load_url", lambda: "http://x"), \
+                mock.patch.object(contrast_audit, "call_execute_code", lambda *a, **k: {}), \
+                mock.patch.object(contrast_audit, "payload", lambda _r: data), \
+                contextlib.redirect_stdout(buf):
+            code = contrast_audit.main(["--page", "P", *extra])
+        return code, buf.getvalue()
+
+    def test_exit_manual_flag_gates_manual_items(self):
+        data = {"layers": [self._layer(kind="image", fill=None)], "texts": [self._text()]}
+        code, out = self._main(data)
+        self.assertEqual(code, 0, out)  # default unchanged: MANUAL is not a failure
+        self.assertIn("MANUAL", out)
+        code, out = self._main(data, ["--exit-manual"])
+        self.assertEqual(code, 1, out)
+
+    def test_exit_manual_flag_gates_nothing_checked(self):
+        data = {"layers": [], "texts": []}
+        code, out = self._main(data)
+        self.assertEqual(code, 0, out)
+        self.assertIn("NOTHING CHECKED", out)
+        code, out = self._main(data, ["--exit-manual"])
+        self.assertEqual(code, 1, out)
+
+    def test_exit_manual_flag_passes_a_clean_page(self):
+        data = {"layers": [self._layer()], "texts": [self._text()]}
+        code, out = self._main(data, ["--exit-manual"])
+        self.assertEqual(code, 0, out)
+        self.assertIn("PASS", out)
 
     @unittest.skipUnless(shutil.which("node"), "node is not installed")
     def _collect(self, shapes):
@@ -1413,6 +1445,97 @@ class CopyLintTest(unittest.TestCase):
         self.assertEqual(code, 1, out)
         self.assertIn("terms must be a list of non-empty strings", out)
 
+
+    def _run_from_nodes(self, dump_text: str, project: pathlib.Path) -> tuple[int, str]:
+        dump = project / "dump.nodes.json"
+        dump.write_text(dump_text)
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf), contextlib.redirect_stderr(buf), \
+                mock.patch.object(copy_lint, "load_url",
+                                  lambda: (_ for _ in ()).throw(AssertionError("plugin call"))):
+            try:
+                code = copy_lint.main(["--from-nodes", str(dump), "--project", str(project)])
+            except SystemExit as exc:
+                code = int(exc.code or 0)
+        return code, buf.getvalue()
+
+    def _terms_project(self, base: pathlib.Path) -> pathlib.Path:
+        (base / "copy-terms.json").write_text('{"terms": ["kalp"], "allow": []}')
+        return base
+
+    def test_from_nodes_empty_list_is_nothing_checked_not_clean(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            project = self._terms_project(pathlib.Path(tmp))
+            code, out = self._run_from_nodes("[]", project)
+        self.assertEqual(code, 2, out)
+        self.assertIn("NOTHING CHECKED", out)
+        self.assertNotIn("clean on the copy dictionary", out)
+        self.assertNotIn("Traceback", out)
+
+    def test_from_nodes_no_text_nodes_is_nothing_checked(self):
+        dump = json.dumps([{"id": "r", "parentId": None, "name": "rect",
+                            "type": "rectangle", "text": None}])
+        with tempfile.TemporaryDirectory() as tmp:
+            project = self._terms_project(pathlib.Path(tmp))
+            code, out = self._run_from_nodes(dump, project)
+        self.assertEqual(code, 2, out)
+        self.assertIn("NOTHING CHECKED", out)
+
+    def test_from_nodes_non_list_is_environment_error(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            project = self._terms_project(pathlib.Path(tmp))
+            code, out = self._run_from_nodes('{"findings": []}', project)
+        self.assertEqual(code, 2, out)
+        self.assertNotIn("Traceback", out)
+        self.assertNotIn("clean on the copy dictionary", out)
+
+    def test_from_nodes_missing_id_is_environment_error_no_traceback(self):
+        dump = json.dumps([{"parentId": None, "name": "label", "type": "text",
+                            "text": "kap"}])
+        with tempfile.TemporaryDirectory() as tmp:
+            project = self._terms_project(pathlib.Path(tmp))
+            code, out = self._run_from_nodes(dump, project)
+        self.assertEqual(code, 2, out)
+        self.assertIn("id", out)
+        self.assertNotIn("Traceback", out)
+        self.assertNotIn("KeyError", out)
+
+    def test_from_nodes_non_string_text_is_environment_error_no_traceback(self):
+        dump = json.dumps([{"id": "t", "parentId": None, "name": "label",
+                            "type": "text", "text": 123}])
+        with tempfile.TemporaryDirectory() as tmp:
+            project = self._terms_project(pathlib.Path(tmp))
+            code, out = self._run_from_nodes(dump, project)
+        self.assertEqual(code, 2, out)
+        self.assertIn("text", out)
+        self.assertNotIn("Traceback", out)
+        self.assertNotIn("AttributeError", out)
+
+    def test_from_nodes_text_without_name_is_environment_error(self):
+        dump = json.dumps([{"id": "t", "parentId": None, "type": "text", "text": "kap"}])
+        with tempfile.TemporaryDirectory() as tmp:
+            project = self._terms_project(pathlib.Path(tmp))
+            code, out = self._run_from_nodes(dump, project)
+        self.assertEqual(code, 2, out)
+        self.assertNotIn("Traceback", out)
+    def test_from_nodes_lints_a_dump_without_a_plugin_call(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            project = pathlib.Path(tmp)
+            (project / "copy-terms.json").write_text('{"terms": ["kalp"], "allow": []}')
+            dump = project / "Kurumsal.nodes.json"
+            dump.write_text(json.dumps([
+                {"id": "t", "parentId": None, "name": "label t", "type": "text",
+                 "text": "kap tedavisi"}]))
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf), contextlib.redirect_stderr(buf), \
+                    mock.patch.object(copy_lint, "load_url",
+                                      lambda: (_ for _ in ()).throw(AssertionError("plugin call"))):
+                try:
+                    code = copy_lint.main(["--from-nodes", str(dump), "--project", str(project)])
+                except SystemExit as exc:
+                    code = int(exc.code or 0)
+            self.assertEqual(code, 1, buf.getvalue())
+            self.assertIn("likely 'kalp'", buf.getvalue())
     def test_actual_term_detection(self):
         self.assertEqual(copy_lint.find_typos(["kap"], ["kalp"], []),
                          [("kap", "kap", "kalp")])
@@ -1484,7 +1607,9 @@ class ReadOnlyCollectorTest(unittest.TestCase):
         project = self.tmp / "proj"
         project.mkdir()
         (project / "copy-terms.json").write_text('{"terms": ["kalp"], "allow": []}')
-        code, out = self._run(copy_lint, ["--page", "P", "--project", str(project)], [])
+        code, out = self._run(copy_lint, ["--page", "P", "--project", str(project)],
+                              [{"id": "t", "parentId": None, "name": "label",
+                                "type": "text", "text": "kalp"}])
         self.assertEqual(code, 0, out)
 
     def test_ux_gate_is_a_read(self):
@@ -1526,6 +1651,38 @@ class UxGateTest(unittest.TestCase):
         import ux_gate
         self.assertEqual(ux_gate.evaluate(self._screen_spec(), {"Web": self._screen_nodes()}), [])
 
+
+    def test_from_nodes_pages_skip_the_plugin(self):
+        import ux_gate
+        with tempfile.TemporaryDirectory() as tmp:
+            base = pathlib.Path(tmp)
+            spec_path = base / "ux-spec.json"
+            spec_path.write_text(json.dumps(self._screen_spec()))
+            nodes_path = base / "Web.nodes.json"
+            nodes_path.write_text(json.dumps(self._screen_nodes()))
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf), contextlib.redirect_stderr(buf), \
+                    mock.patch.object(ux_gate, "load_url",
+                                      lambda: (_ for _ in ()).throw(AssertionError("plugin call"))):
+                try:
+                    code = ux_gate.main(["--spec", str(spec_path),
+                                         "--from-nodes", f"Web={nodes_path}"])
+                except SystemExit as exc:
+                    code = int(exc.code or 0)
+            self.assertEqual(code, 0, buf.getvalue())
+
+    def test_from_nodes_bad_assignment_is_environment_error(self):
+        import ux_gate
+        with tempfile.TemporaryDirectory() as tmp:
+            spec_path = pathlib.Path(tmp) / "ux-spec.json"
+            spec_path.write_text(json.dumps(self._screen_spec()))
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf), contextlib.redirect_stderr(buf):
+                try:
+                    code = ux_gate.main(["--spec", str(spec_path), "--from-nodes", "no-equals"])
+                except SystemExit as exc:
+                    code = int(exc.code or 0)
+            self.assertEqual(code, 2, buf.getvalue())
     def test_mobile_is_opt_in_when_the_key_is_omitted(self):
         import ux_gate
         spec = self._screen_spec()

@@ -187,6 +187,9 @@ def evaluate(spec: dict, pages: dict[str, list[dict]]) -> list[dict]:
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--spec", type=pathlib.Path, required=True)
+    parser.add_argument("--from-nodes", action="append", default=[],
+                        metavar="PAGE=FILE",
+                        help="reuse a design_lint --dump-nodes file for PAGE instead of a live collect; repeatable")
     args = parser.parse_args(argv)
 
     try:
@@ -197,29 +200,43 @@ def main(argv: list[str] | None = None) -> int:
     if not isinstance(screens, list) or any(not isinstance(s, dict) for s in screens):
         fail(f"cannot read spec {args.spec}: expected an object with a screens list")
 
-    try:
-        url = load_url()
-        wanted: dict[str, None] = {}
-        for screen in screens:
-            wanted[screen.get("page")] = None
-            mobile = screen.get("mobile")
-            if isinstance(mobile, dict) and mobile.get("page"):
-                wanted[mobile["page"]] = None
-        pages: dict[str, list[dict]] = {}
-        for page in wanted:
-            if not page:
-                continue
-            try:
-                pages[page] = fetch_nodes(url, page)
-            except McpError as exc:
-                if "page not found" not in str(exc):
-                    raise
-                # Missing pages stay out of `pages`: the board lookup below
-                # reports them as findings (exit 1), not transport errors.
-    except McpError as exc:
-        fail(str(exc))
-    except (urllib.error.URLError, TimeoutError, OSError) as exc:
-        fail(f"{type(exc).__name__}: {exc}")
+    provided: dict[str, list[dict]] = {}
+    for assignment in args.from_nodes or []:
+        page_name, sep, file_text = assignment.partition("=")
+        if not sep or not page_name.strip() or not file_text.strip():
+            fail(f"--from-nodes needs PAGE=FILE, got {assignment!r}")
+        nodes_path = pathlib.Path(file_text.strip())
+        try:
+            nodes = json.loads(nodes_path.read_text())
+        except (OSError, json.JSONDecodeError) as exc:
+            fail(f"{nodes_path}: {exc}")
+        if not isinstance(nodes, list):
+            fail(f"{nodes_path}: no node list")
+        provided[page_name.strip()] = nodes
+
+    wanted: dict[str, None] = {}
+    for screen in screens:
+        wanted[screen.get("page")] = None
+        mobile = screen.get("mobile")
+        if isinstance(mobile, dict) and mobile.get("page"):
+            wanted[mobile["page"]] = None
+    pages: dict[str, list[dict]] = dict(provided)
+    missing = [page for page in wanted if page and page not in pages]
+    if missing:
+        try:
+            url = load_url()
+            for page in missing:
+                try:
+                    pages[page] = fetch_nodes(url, page)
+                except McpError as exc:
+                    if "page not found" not in str(exc):
+                        raise
+                    # Missing pages stay out of `pages`: the board lookup below
+                    # reports them as findings (exit 1), not transport errors.
+        except McpError as exc:
+            fail(str(exc))
+        except (urllib.error.URLError, TimeoutError, OSError) as exc:
+            fail(f"{type(exc).__name__}: {exc}")
 
     findings = evaluate(spec, pages)
     print(f"spec: {args.spec}  screens: {len(spec.get('screens', []))}  findings: {len(findings)}")
